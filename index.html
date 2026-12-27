@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Iron Salient: trench warfare spectator</title>
+<meta name="claude:search" content="A 3D spectator simulation of a fictional trench warfare game map, styled as WWI with Cold War hardware. The battlefield is deserted and still: fly around it, jump between viewpoints and switch between day and night.">
+<link href="https://fonts.googleapis.com/css2?family=Stardos+Stencil:wght@700&family=Courier+Prime:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#24221c;color:#e4dabb;font:14px 'Courier Prime',monospace}
+canvas{display:block;position:fixed;inset:0;touch-action:none}
+header,nav{position:fixed;left:12px;right:12px;pointer-events:none}
+header{top:calc(10px + env(safe-area-inset-top,0px));text-shadow:0 1px 3px #000}
+h1{margin:0;font:700 30px 'Stardos Stencil',serif}
+p{margin:2px 0}
+nav{bottom:calc(10px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;gap:5px}
+button{pointer-events:auto;font:700 13px 'Courier Prime',monospace;color:#24221c;background:#d8cfb2;border:0;border-bottom:3px solid #7d7456;padding:8px 10px;cursor:pointer}
+button.hot{background:#b3261e;color:#fff;border-color:#6d120d}
+button:focus-visible{outline:3px solid #fff}
+</style></head><body>
+<header><h1>Iron Salient</h1><p>Drag to look. WASD to fly, Q and E for height, Shift for speed. Scroll or pinch to move.</p><p id="msg">In a Quest headset, press Enter VR.</p></header>
+<nav>
+<button data-v="over">Overview</button><button data-v="west">West trench</button><button data-v="east">East trench</button><button data-v="man">No man’s land</button><button data-v="wreck">The wreck</button><button id="night">Night</button><button id="vr">Enter VR</button>
+</nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),V=(x,y,z)=>new THREE.Vector3(x,y,z);
+let seed=1917;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647,R=(a,b)=>a+rnd()*(b-a);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(62,1,.1,700);
+const ren=new THREE.WebGLRenderer({antialias:true});ren.setPixelRatio(Math.min(devicePixelRatio,1.75));
+ren.shadowMap.enabled=true;ren.shadowMap.type=THREE.PCFSoftShadowMap;ren.toneMapping=THREE.ACESFilmicToneMapping;ren.toneMappingExposure=1.15;document.body.appendChild(ren.domElement);
+const resize=()=>{ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};addEventListener('resize',resize);resize();
+ren.shadowMap.autoUpdate=false;ren.shadowMap.needsUpdate=true;
+scene.fog=new THREE.FogExp2(0x9b998e,.011);
+const sky={top:{value:new THREE.Color(0x5d6670)},low:{value:new THREE.Color(0x9b998e)}};
+const dome=new THREE.Mesh(new THREE.SphereGeometry(500,24,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:sky,
+vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:'uniform vec3 top,low;varying vec3 p;void main(){float h=normalize(p).y;float c=sin(p.x*.02+sin(p.z*.017)*2.)*sin(p.z*.025+p.x*.008)*.04;gl_FragColor=vec4(mix(low,top,smoothstep(0.,.5,h+c)),1.);}'}));
+scene.add(dome);
+const hemi=new THREE.HemisphereLight(0xcfd3d6,0x3a3025,.75),sun=new THREE.DirectionalLight(0xffdcae,.85);
+sun.position.set(-70,45,35);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0004;
+Object.assign(sun.shadow.camera,{left:-110,right:110,top:85,bottom:-85,far:230});scene.add(hemi,sun);
+
+/* grain texture */
+const cv=document.createElement('canvas');cv.width=cv.height=256;const cx2=cv.getContext('2d');
+cx2.fillStyle='#d4d4d4';cx2.fillRect(0,0,256,256);
+for(let i=0;i<9000;i++){const v=R(130,255)|0;cx2.fillStyle=`rgb(${v},${v},${v})`;cx2.fillRect(R(0,256),R(0,256),R(1,4),R(1,3))}
+const grain=new THREE.CanvasTexture(cv);grain.wrapS=grain.wrapT=THREE.RepeatWrapping;grain.anisotropy=8;
+const mats={};const mat=(c,m=0)=>mats[c+'_'+m]||(mats[c+'_'+m]=new THREE.MeshStandardMaterial({color:c,map:grain,bumpMap:grain,bumpScale:.04,roughness:m?.55:.95,metalness:m}));
+
+/* instanced props */
+const geo={box:new THREE.BoxGeometry(1,1,1),cyl:new THREE.CylinderGeometry(.5,.5,1,10),stick:new THREE.CylinderGeometry(.25,.5,1,6),bag:new THREE.SphereGeometry(.5,8,5)};
+const batch={},o=new THREE.Object3D();
+function put(g,c,x,y,z,sx,sy,sz,rx=0,ry=0,rz=0,m=0){o.position.set(x,y,z);o.scale.set(sx,sy,sz);o.rotation.set(rx,ry,rz);o.updateMatrix();
+ (batch[g+c+m]||(batch[g+c+m]={g,c,m,list:[]})).list.push(o.matrix.clone())}
+
+/* terrain */
+const hash=(x,z)=>{const n=Math.sin(x*127.1+z*311.7)*43758.5453;return n-Math.floor(n)};
+function noise(x,z){const i=Math.floor(x),j=Math.floor(z);let u=x-i,w=z-j;u*=u*(3-2*u);w*=w*(3-2*w);
+ const a=hash(i,j),b=hash(i+1,j),c=hash(i,j+1),d=hash(i+1,j+1);return a+(b-a)*u+(c-a)*w+(a-b-c+d)*u*w}
+const craters=Array.from({length:110},()=>[R(-95,95),R(-21,21),R(1.2,5.5)]);
+const zig=x=>{const t=((x/18)%1+1)%1;return Math.max(-1,Math.min(1,(Math.abs(t-.5)*4-1)*2))*2.5};
+const tz=(x,s)=>s*28+zig(x);
+function height(x,z){
+ let h=(noise(x*.07,z*.07)-.5)*2.4+(noise(x*.35,z*.35)-.5)*.55+(noise(x*1.3,z*1.3)-.5)*.18;
+ for(const [a,b,r] of craters){const d=Math.hypot(x-a,z-b)/r;if(d<1.45)h+=d<1?-(1-d*d)*r*.35+d*d*d*r*.09:(1.45-d)*r*.2}
+ for(const s of[-1,1]){const d=Math.min(Math.abs(z-tz(x,s)),Math.abs(z-s*48-zig(x+7)));
+  if(d<2.15){const k=Math.max(0,(d-1.85)/.3);return -2.6*(1-k)+h*k}}
+ for(const a of[-54,18,62])if(Math.abs(x-a-Math.sin(z*.5)*1.5)<1.5&&Math.abs(z)>28&&Math.abs(z)<49)return -2.45;
+ return h}
+const tg=new THREE.PlaneGeometry(220,160,330,270);tg.rotateX(-Math.PI/2);
+const P=tg.attributes.position,col=[],c=new THREE.Color(),grass=new THREE.Color(0x676442);
+for(let i=0;i<P.count;i++){const x=P.getX(i),z=P.getZ(i),h=height(x,z);P.setY(i,h);
+ c.set(h<-1.8?0x3b3023:h<-.5?0x55452f:0x7b6a4e).lerp(grass,Math.max(0,Math.min(1,(Math.abs(z)-48)/14+noise(x*.2,z*.2)-.6))).multiplyScalar(.75+noise(x*.5,z*.5)*.5);col.push(c.r,c.g,c.b)}
+tg.setAttribute('color',new THREE.Float32BufferAttribute(col,3));tg.computeVertexNormals();
+const gt=grain.clone();gt.needsUpdate=true;gt.repeat.set(55,40);
+const ground=new THREE.Mesh(tg,new THREE.MeshStandardMaterial({vertexColors:true,map:gt,bumpMap:gt,bumpScale:.12,roughness:.93}));ground.receiveShadow=true;scene.add(ground);
+/* flooded craters */
+const water=new THREE.MeshStandardMaterial({color:0x4d4a3c,roughness:.08,metalness:.6,transparent:true,opacity:.9});
+for(const [a,b,r] of craters)if(r>2){const m=new THREE.Mesh(new THREE.CircleGeometry(r*.55,28),water);m.rotation.x=-Math.PI/2;m.position.set(a,height(a,b)+r*.1,b);scene.add(m)}
+
+/* trench fittings */
+for(const s of[-1,1])for(let x=-99;x<99;x+=.6){
+ const ry=-Math.atan((zig(x+.3)-zig(x-.3))/.6),n=Math.round((x+99)/.6);
+ for(const e of[-1,1]){const z=tz(x,s)+e*1.95;
+  put('box',[0x5e4a31,0x4f3f2b,0x6a563a][n%3],x,-1.4+R(-.08,.08),z,.56,2.4,.12,0,ry);
+  if(n%4===0)put('cyl',0x3c2f20,x,-1.3,z-e*.14,.2,2.8,.2);
+  if(n%2===0)for(let k=0;k<3;k++){const bx=x+k%2*.55,bz=tz(bx,s)+e*(2.75+k*.04);put('bag',[0x988966,0x877a5b,0xa0926f][(n/2+k)%3],bx,height(bx,bz)+.12+k*.27,bz,1.25,.38,.75,0,ry+R(-.15,.15))}}
+ put('box',0x66502f,x,-2.48,tz(x,s),.42,.09,2.1,0,R(-.06,.06))}
+/* wire on pickets */
+const wire=[];for(const z0 of[-19,-15,15,19]){for(let x=-97;x<97;x+=.16){const a=x*5.5,z=z0+Math.cos(a)*.65+noise(x*.3,z0)*3-1.5;wire.push(V(x,height(x,z)+.65+Math.sin(a)*.6,z))}
+ for(let x=-97;x<97;x+=4){const z=z0+noise(x*.3,z0)*3-1.5;put('cyl',0x352a20,x,height(x,z)+.7,z,.12,1.7,.12,R(-.2,.2),0,R(-.2,.2))}}
+const wg=[];for(let i=1;i<wire.length;i++)if(Math.abs(wire[i].x-wire[i-1].x)<1)wg.push(wire[i-1],wire[i]);
+scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(wg),new THREE.LineBasicMaterial({color:0x2d2620})));
+/* dead trees, rubble, crates, lost helmets */
+for(let i=0;i<60;i++){const x=R(-100,100),z=i<40?R(-22,22):R(52,75)*(i%2?1:-1),h=R(2,6),y=height(x,z);
+ put('stick',0x332920,x,y+h/2-.2,z,R(.4,.8),h,R(.4,.8),R(-.12,.12),0,R(-.12,.12));
+ for(let k=0;k<3;k++){const a=R(0,6.3),l=R(.6,1.8);put('stick',0x332920,x+Math.cos(a)*l*.4,y+h*R(.45,.9),z+Math.sin(a)*l*.4,.18,l,.18,Math.sin(a),0,-Math.cos(a))}}
+for(let i=0;i<800;i++){const x=R(-100,100),z=R(-55,55),q=R(.08,.4);put(i%3?'bag':'box',i%5?0x5b4d39:0x77736a,x,height(x,z),z,q*1.6,q*.7,q,R(-.5,.5),R(0,6),R(-.5,.5))}
+for(let i=0;i<70;i++){const x=R(-95,95),s=i%2?1:-1,z=tz(x,s)+R(-1.1,1.1);
+ if(i%3)put('box',i%2?0x55603a:0x6e5430,x,-2.2,z,R(.5,.9),.45,.5,0,R(-.6,.6));else put('bag',0x4a5038,x,-2.38,z,.6,.35,.6,R(-.4,.4),0,R(-.4,.4),.4)}
+/* Cold War remains */
+for(const s of[-1,1]){
+ for(const x of[-70,-20,35,80]){const z=s*37,y=height(x,z);put('box',0x84837a,x,y+1,z,6,2.4,4);put('box',0x6d6c64,x,y+2.4,z,7,.6,5);put('box',0x0c0c0a,x,y+1.5,z-s*2.02,3,.35,.1)}
+ const rx=s*45,rz=s*60;put('stick',0x565c4e,rx,3.5,rz,2,7,2,0,0,0,.5);
+ const d=new THREE.Mesh(new THREE.SphereGeometry(3.5,24,10,0,6.3,0,.9),new THREE.MeshStandardMaterial({color:0x8f9286,roughness:.6,metalness:.5,side:THREE.DoubleSide}));d.rotation.x=s*1.2;d.position.set(rx,8,rz+s*3);d.castShadow=true;scene.add(d);
+ const mx=-s*30,mz=s*60;put('box',0x49533a,mx,1.5,mz,8,1.1,3,0,0,0,.3);for(const dx of[-3,0,3])put('cyl',0x1c1c19,mx+dx,.8,mz,1.5,3.6,1.5,Math.PI/2);
+ put('cyl',0xa9a797,mx,3.4,mz,1.2,7,1.2,0,0,Math.PI/2-.35,.3);put('stick',0x7e2a20,mx-3.9,4.8,mz,1.2,1.6,1.2,0,0,Math.PI/2-.35)
+ for(const x of[-85,5,70]){const z=s*43;for(const a of[-1,1])for(const b of[-1,1])put('cyl',0x3f3426,x+a,4,z+b,.25,8.4,.25,b*.03,0,-a*.03);put('box',0x4a3d2b,x,8.2,z,3,.3,3);put('box',0x4a3d2b,x,9.9,z,3.4,.2,3.4);
+  for(const a of[-1,1]){put('box',0x4a3d2b,x+a*1.4,8.8,z,.15,1,3);put('cyl',0x3f3426,x+a*1.3,9.3,z-1.3,.15,1.2,.15)}}}
+/* tank wreck */
+const tx=9,tzz=3,ty=height(tx,tzz);
+put('box',0x4a4a35,tx,ty+.7,tzz,6,1.2,3,.06,.3,.14,.55);put('bag',0x47412f,tx,ty+1.55,tzz,3,1.4,2.4,0,.3,.14,.55);
+put('cyl',0x2e2b22,tx+3,ty+1.4,tzz-.9,.35,3.8,.35,0,.3,Math.PI/2+.18,.6);
+for(const e of[-1.75,1.75]){const bx=tx+Math.sin(.3)*e,bz=tzz+Math.cos(.3)*e;put('box',0x25221b,bx,ty+.45,bz,6.4,.8,.6,0,.3,.12,.4);for(let k=-2;k<=2;k++)put('cyl',0x3a352a,bx+k*1.25,ty+.4+k*.14,bz-k*.37,1,.75,1,Math.PI/2,0,0,.5)}
+for(const q of Object.values(batch)){const m=new THREE.InstancedMesh(geo[q.g],mat(q.c,q.m),q.list.length);q.list.forEach((mx,i)=>m.setMatrixAt(i,mx));m.castShadow=m.receiveShadow=true;m.frustumCulled=false;scene.add(m)}
+
+/* still searchlights, night only */
+const beams=[];for(const s of[-1,1])for(const x of[-85,5,70]){const g=new THREE.ConeGeometry(4,50,20,1,true);g.translate(0,-25,0);g.rotateX(-Math.PI/2);
+ const b=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0xcfdcff,transparent:true,opacity:.07,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide}));b.position.set(x,8.8,s*43);b.rotation.set(-R(.35,.9),(s<0?0:Math.PI)+R(-.7,.7),0,'YXZ');b.visible=false;scene.add(b);beams.push(b)}
+
+/* camera */
+let yaw=0,pitch=0,dark=false;
+const views={over:[0,42,75,0,-.55],west:[-40,-.5,-28,-1.57,-.04],east:[40,-.5,28,1.57,-.04],man:[-30,2.5,4,-1.57,-.06],wreck:[-1,3,13,-.78,-.12]};
+function view(n){const v=views[n];cam.position.set(v[0],v[1],v[2]);if(n==='west'||n==='east')cam.position.z=tz(v[0],n==='west'?-1:1);yaw=v[3];pitch=v[4]}
+view('over');
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>view(b.dataset.v));
+$('night').onclick=e=>{dark=!dark;e.target.textContent=dark?'Day':'Night';const k=dark?0x121a26:0x9b998e;sky.low.value.set(k);scene.fog.color.set(k);sky.top.value.set(dark?0x03060d:0x5d6670);hemi.intensity=dark?.25:.75;sun.intensity=dark?.22:.85;sun.color.set(dark?0x9db4ff:0xffdcae);beams.forEach(b=>b.visible=dark)};
+const keys={},ptr=new Map();let pinch=0;
+addEventListener('keydown',e=>keys[e.code]=true);addEventListener('keyup',e=>keys[e.code]=false);addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+const fwd=()=>V(-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));
+const el=ren.domElement;
+el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);ptr.set(e.pointerId,e);pinch=0};
+el.onpointerup=el.onpointercancel=e=>{ptr.delete(e.pointerId);pinch=0};
+el.onpointermove=e=>{const o=ptr.get(e.pointerId);if(!o)return;ptr.set(e.pointerId,e);
+ if(ptr.size===1){yaw-=(e.clientX-o.clientX)*.005;pitch=Math.max(-1.5,Math.min(1.5,pitch-(e.clientY-o.clientY)*.005))}
+ else{const [a,b]=[...ptr.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pinch){cam.position.addScaledVector(fwd(),(d-pinch)*.15)}pinch=d}};
+el.addEventListener('wheel',e=>{cam.position.addScaledVector(fwd(),-e.deltaY*.03)},{passive:true});
+
+/* VR: legless body and hand locomotion */
+ren.xr.enabled=true;ren.xr.setReferenceSpaceType('local-floor');ren.xr.setFramebufferScaleFactor(.9);
+const rig=new THREE.Group(),body=new THREE.Group();scene.add(rig,body);rig.add(cam);body.visible=false;
+const skin=new THREE.MeshStandardMaterial({color:0xb98a6b,roughness:.8}),coat=new THREE.MeshStandardMaterial({color:0x4f5638,roughness:.95}),belt=new THREE.MeshStandardMaterial({color:0x2e2418});
+const part=(g,m,p=body)=>{const q=new THREE.Mesh(g,m);p.add(q);return q};
+const torso=new THREE.Group();body.add(torso);
+part(new THREE.CylinderGeometry(.2,.15,.52,12),coat,torso).scale.z=.65;
+part(new THREE.CylinderGeometry(.155,.155,.09,12),belt,torso).position.y=-.29;torso.children[1].scale.z=.68;
+part(new THREE.CylinderGeometry(.055,.065,.1,10),skin,torso).position.y=.31;
+const limbGeo=new THREE.CylinderGeometry(.8,1,1,8);
+const arms=[0,1].map(()=>{const hand=new THREE.Group();body.add(hand);part(new THREE.BoxGeometry(.08,.05,.11),skin,hand);
+ for(let k=0;k<4;k++)part(new THREE.BoxGeometry(.017,.022,.07),skin,hand).position.set(-.03+k*.02,0,-.085);
+ return{hand,up:part(limbGeo,coat),low:part(limbGeo,coat),last:null,touch:false}});
+const UP=V(0,1,0);
+function limb(m,a,b,r){const d=b.clone().sub(a),l=d.length();m.position.copy(a).addScaledVector(d,.5);m.scale.set(r,l,r);m.quaternion.setFromUnitVectors(UP,d.normalize())}
+const solids=[];for(const s of[-1,1])for(const x of[-70,-20,35,80]){const y=height(x,s*37);solids.push(new THREE.Box3(V(x-3.5,y-1,s*37-2.5),V(x+3.5,y+2.7,s*37+2.5)))}
+solids.push(new THREE.Box3(V(6,height(9,3)-.5,1),V(12,height(9,3)+2.2,5)));
+function collide(p,r){let hit=false;const h=height(p.x,p.z),n=V(h-height(p.x+.08,p.z),.08,h-height(p.x,p.z+.08)).normalize(),d=(p.y-h)*n.y;
+ if(d<r){p.addScaledVector(n,r-d);hit=true}
+ for(const b of solids){const q=b.clampPoint(p,V(0,0,0)),v=p.clone().sub(q),l=v.length();
+  if(l>0&&l<r){p.addScaledVector(v,(r-l)/l);hit=true}else if(l===0){p.y=b.max.y+r;hit=true}}
+ return hit}
+const vel=V(0,0,0),hist=[];let snapped=false,held=false;
+function spawn(){rig.position.set(-40,-2.55,tz(-40,-1));rig.rotation.y=-Math.PI/2;vel.set(0,0,0);hist.length=0;arms.forEach(a=>a.last=null)}
+function vrStep(dt,frame){
+ const ref=ren.xr.getReferenceSpace(),pose=frame.getViewerPose(ref);if(!pose)return;
+ const lp=pose.transform.position,o=pose.transform.orientation;
+ const world=p=>V(p.x,p.y,p.z).applyQuaternion(rig.quaternion).add(rig.position);
+ const headQ=rig.quaternion.clone().multiply(new THREE.Quaternion(o.x,o.y,o.z,o.w));
+ let head=world(lp);const face=V(0,0,-1).applyQuaternion(headQ);const yw=Math.atan2(-face.x,-face.z);
+ const move=V(0,0,0);let touching=0;const seen=[];
+ for(const src of frame.session.inputSources){
+  const i=src.handedness==='left'?0:1,a=arms[i];if(!src.gripSpace)continue;const gp=frame.getPose(src.gripSpace,ref);if(!gp)continue;
+  const pad=src.gamepad;
+  if(pad&&i===1){const x=pad.axes[2]||0;if(Math.abs(x)>.7&&!snapped){const t=-Math.sign(x)*Math.PI/4;rig.position.sub(head).applyAxisAngle(UP,t).add(head);rig.rotation.y+=t;vel.applyAxisAngle(UP,t);arms.forEach(q=>q.last=null);snapped=true}if(Math.abs(x)<.3)snapped=false
+   const b=!!(pad.buttons[5]&&pad.buttons[5].pressed);if(b&&!held)spawn();held=b}
+  const target=world(gp.transform.position),off=target.clone().sub(head);if(off.length()>1.1)target.copy(head).addScaledVector(off.setLength(1.1),1);
+  const p=(a.touch&&a.last?a.last:target).clone();
+  /* a planted hand stays put until you lift it clear */
+  const test=target.clone(),hit=collide(test,a.touch?.09:.07);
+  if(hit){if(!a.touch||!a.last)p.copy(test);move.add(p.clone().sub(target));touching++}else p.copy(target);
+  a.touch=hit;a.last=p;seen.push([a,i,gp.transform.orientation,target])}
+ const start=rig.position.clone();
+ if(touching){rig.position.addScaledVector(move,1/touching);vel.set(0,0,0)}
+ else{vel.y-=9.8*dt;rig.position.addScaledVector(vel,dt)}
+ /* torso and head collision; the legless body rests on its waist */
+ let grounded=false;for(const [drop,r] of[[.6,.17],[0,.16]]){const c=world(lp);c.y-=drop;const b=c.clone();if(collide(c,r)){rig.position.add(c.sub(b));grounded=true}}
+ if(grounded&&!touching){vel.multiplyScalar(Math.max(0,1-8*dt))}
+ rig.position.x=Math.max(-105,Math.min(105,rig.position.x));rig.position.z=Math.max(-75,Math.min(75,rig.position.z));
+ if(touching){hist.push(rig.position.clone().sub(start).divideScalar(dt));if(hist.length>8)hist.shift()}
+ else if(hist.length){const avg=hist.reduce((s,v)=>s.add(v),V(0,0,0)).divideScalar(hist.length);if(avg.length()>.5)vel.copy(avg).clampLength(0,4.5);hist.length=0}
+ head=world(lp);dome.position.copy(head);
+ torso.position.set(head.x+Math.sin(yw)*.08,head.y-.45,head.z+Math.cos(yw)*.08);torso.rotation.y=yw;
+ for(const [a,i,q,t] of seen){const side=i?1:-1,hp=a.touch?a.last.clone():t.clone().add(rig.position).sub(start);
+  a.hand.position.copy(hp);a.hand.quaternion.copy(rig.quaternion).multiply(new THREE.Quaternion(q.x,q.y,q.z,q.w));
+  const sh=V(side*.2,.2,0).applyAxisAngle(UP,yw).add(torso.position),el=sh.clone().lerp(hp,.5);
+  el.add(V(side*.6,-.7,.4).applyAxisAngle(UP,yw).multiplyScalar(Math.max(0,.62-sh.distanceTo(hp))*.5));
+  limb(a.up,sh,el,.065);limb(a.low,el,hp,.048)}
+}
+$('vr').onclick=async()=>{try{const ses=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+ spawn();cam.position.set(0,0,0);cam.rotation.set(0,0,0);body.visible=true;await ren.xr.setSession(ses);
+ ses.addEventListener('end',()=>{body.visible=false;rig.position.set(0,0,0);rig.rotation.y=0;view('over')})}
+ catch(e){$('msg').textContent='VR is unavailable here. Open the downloaded file from an https web address in the Quest browser.'}};
+
+let last=0;
+function loop(now,frame){const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(ren.xr.isPresenting){if(frame&&dt>0)vrStep(dt,frame);ren.render(scene,cam);return}
+ const sp=(keys.ShiftLeft?40:12)*dt,r=V(Math.cos(yaw),0,-Math.sin(yaw));
+ const mv=V(0,0,0).addScaledVector(fwd(),!!keys.KeyW-!!keys.KeyS).addScaledVector(r,!!keys.KeyD-!!keys.KeyA);mv.y+=!!keys.KeyE-!!keys.KeyQ;
+ cam.position.addScaledVector(mv,sp);cam.position.y=Math.max(cam.position.y,height(cam.position.x,cam.position.z)+1);
+ cam.rotation.set(pitch,yaw,0,'YXZ');dome.position.copy(cam.position);ren.render(scene,cam)}
+ren.setAnimationLoop(loop);
+</script></body></html>
